@@ -74,8 +74,11 @@ function useWidth() {
 
 // Past full weeks (solid) on the left, the forecast (dashed) with its 80% range (shaded) on the right.
 // The right side isn't to scale: +1w, +4w and +12w are spaced evenly so all three stay readable.
-function ForecastChart({ history, rows, color, title }) {
+// Like a stock chart, pointing anywhere over it (or dragging a finger, or the arrow keys once it has
+// focus) snaps a crosshair to the nearest week and shows that week's value in a tag beside it.
+function ForecastChart({ history, rows, color, title, digits = 1, unit = "" }) {
   const [ref, W] = useWidth();
+  const [active, setActive] = useState(null);   // index into points, or null
   const H = 150, LEFT = 10, RIGHT = W - 18, TOP = 14, BOTTOM = 112;
   const past = history.slice(-HISTORY_WEEKS);
   const anchor = past.length ? past.at(-1) : null;
@@ -96,9 +99,41 @@ function ForecastChart({ history, rows, color, title }) {
   const line = (pts) => pts.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
   const label = { fill: "#94a3c8", fontSize: 12 };
 
+  // every point you can hover: the past weeks, then the forecasts
+  const points = [
+    ...past.map((p, i) => ({
+      x: pastPts[i][0], y: pastPts[i][1], value: p.value, forecast: false,
+      when: i === past.length - 1 ? `Week of ${dateLabel(p.week_start)} (latest)` : `Week of ${dateLabel(p.week_start)}`,
+    })),
+    ...rows.map((r, i) => ({
+      x: futurePts[i][0], y: futurePts[i][1], value: r.predicted_value, low: r.low, high: r.high, forecast: true,
+      when: `In ${HORIZONS[i]} · by ${dateLabel(r.target_date)}`,
+    })),
+  ];
+  const nearest = (px) => points.reduce((best, p, i) => (Math.abs(p.x - px) < Math.abs(points[best].x - px) ? i : best), 0);
+  const point = active != null ? points[active] : null;
+  function onPointer(event) {
+    const box = event.currentTarget.getBoundingClientRect();
+    setActive(nearest(event.clientX - box.left));
+  }
+  function onKey(event) {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step == null) return;
+    event.preventDefault();
+    setActive((i) => (i == null ? (step > 0 ? 0 : points.length - 1) : Math.min(points.length - 1, Math.max(0, i + step))));
+  }
+  const fmt = (v) => `${number(v, digits)}${unit ? ` ${unit}` : ""}`;
+  // the tag sits beside the point, flipped to the left near the right edge, kept inside the chart
+  const TAG_W = 172;
+  const tagLeft = point ? (point.x + 14 + TAG_W > W ? point.x - 14 - TAG_W : point.x + 14) : 0;
+  const tagTop = point ? Math.min(Math.max(point.y - 34, -8), BOTTOM - 40) : 0;
+
   return (
-    <div ref={ref} className="mt-4 w-full">
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${title}: past weeks and forecast`} className="block overflow-visible">
+    <div ref={ref} className="relative mt-4 w-full">
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${title}: past weeks and forecast. Use the arrow keys to read each week.`}
+        tabIndex={0} onPointerMove={onPointer} onPointerDown={onPointer} onPointerLeave={() => setActive(null)}
+        onKeyDown={onKey} onBlur={() => setActive(null)}
+        className="block cursor-crosshair touch-pan-y overflow-visible outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-dashed focus-visible:outline-cyan">
         {[TOP, (TOP + BOTTOM) / 2, BOTTOM].map((gy) => <line key={gy} x1={LEFT} x2={RIGHT} y1={gy} y2={gy} stroke="#26345a" strokeDasharray="4 5" />)}
         {past.length > 0 && <line x1={NOW} x2={NOW} y1={TOP - 6} y2={BOTTOM + 4} stroke="#3b4a75" strokeWidth="2" />}
         {band.length > 0 && <polygon points={line(band)} fill={color} opacity="0.14" />}
@@ -111,7 +146,26 @@ function ForecastChart({ history, rows, color, title }) {
         {futurePts.map(([px], i) => (
           <text key={`t${i}`} x={px} y={H - 8} textAnchor={i === futurePts.length - 1 ? "end" : "middle"} {...label}>+{HORIZON_WEEKS[i]}w</text>
         ))}
+        {point && (
+          // the crosshair: a line down through the week and a ring on its point
+          <g pointerEvents="none">
+            <line x1={point.x} x2={point.x} y1={TOP - 6} y2={BOTTOM + 4} stroke="#e8edff" strokeOpacity="0.45" strokeWidth="1.5" strokeDasharray="3 3" />
+            <circle cx={point.x} cy={point.y} r="8" fill="none" stroke="#e8edff" strokeWidth="2" />
+            <circle cx={point.x} cy={point.y} r="4" fill={color} />
+          </g>
+        )}
       </svg>
+      {point && (
+        <div role="status" aria-live="polite"
+          className="px-frame pointer-events-none absolute z-10 bg-night-950/95 px-3 py-2 text-sm leading-snug"
+          style={{ left: tagLeft, top: tagTop, width: TAG_W, "--frame": color }}>
+          <p className="text-xl leading-none" style={{ color }}>{fmt(point.value)}</p>
+          {point.forecast && point.low != null && (
+            <p className="mt-1 text-muted">likely {number(point.low, digits)}–{number(point.high, digits)}</p>
+          )}
+          <p className="mt-1 text-muted">{point.forecast ? `Forecast · ${point.when}` : point.when}</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -212,7 +266,7 @@ function MetricCard({ series, rows: apiRows, history, note, onClose, children })
           × Close
         </button>
       </div>
-      <ForecastChart history={past} rows={rows} color={series.color} title={series.title} />
+      <ForecastChart history={past} rows={rows} color={series.color} title={series.title} digits={series.digits} unit={series.unit} />
       <div className="mt-2 grid grid-cols-3 gap-2 border-t border-night-700 pt-4">
         {rows.map((row, index) => (
           <div key={row.target_date}>
